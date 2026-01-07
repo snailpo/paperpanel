@@ -1,0 +1,32 @@
+[Unit]
+Description=E-Ink Dashboard Polling Service
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=snailpo
+Group=snailpo
+WorkingDirectory=/home/snailpo/epaper_dashboard
+ExecStart=/usr/bin/python3 /home/snailpo/epaper_dashboard/poll_server.py
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Environment variables if needed
+Environment="PYTHONUNBUFFERED=1"
+
+[Install]
+WantedBy=multi-user.target
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Generated images
+out_dashboard*.png
+test_*.png
+last_dashboard.png
+
+# Configuration and data files (user-specific)
+tasks.json
+done.json
+config.json
+weather_cache.json
+wow_characters.json
+client/client_config.json
+
+# Logs
+*.log
+web_server.log
+
+# Background images (user uploads)
+background_images/
+
+# Virtual environments
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Systemd service files (system-specific, but we'll include templates)
+# Keep the .service files as they're useful templates
+

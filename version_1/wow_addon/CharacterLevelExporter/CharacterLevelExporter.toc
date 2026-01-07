@@ -1,0 +1,9 @@
+## Interface: 11403
+## Title: Character Level Exporter
+## Notes: Exports character levels for dashboard display
+## Author: Snailpo
+## Version: 1.0.0
+## SavedVariables: CharacterLevelExporterDB
+
+CharacterLevelExporter.lua
+

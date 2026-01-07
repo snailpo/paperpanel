@@ -1,0 +1,26 @@
+[Unit]
+Description=E-Ink Dashboard Web Server
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=snailpo
+Group=snailpo
+WorkingDirectory=/home/snailpo/epaper_dashboard
+ExecStart=/usr/bin/python3 /home/snailpo/epaper_dashboard/web_server.py
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Environment variables
+Environment="PYTHONUNBUFFERED=1"
+
+# Prevent the service from being stopped on sleep/suspend
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+
+

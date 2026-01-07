@@ -1,0 +1,36 @@
+[Unit]
+Description=E-Ink Dashboard Polling Service
+After=network.target epaper-web.service
+Wants=network-online.target
+Requires=epaper-web.service
+
+[Service]
+Type=simple
+User=snailpo
+Group=snailpo
+WorkingDirectory=/home/snailpo/epaper_dashboard
+ExecStart=/usr/bin/python3 /home/snailpo/epaper_dashboard/client/client_poll.py
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Environment variables
+Environment="PYTHONUNBUFFERED=1"
+
+# Prevent the service from being stopped on sleep/suspend
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+
+
+
+
+
+
+
+
+
+
+
