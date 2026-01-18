@@ -29,11 +29,10 @@ except ImportError:
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 try:
-    from server.server_dashboard_renderer import render_dashboard_image
     from server.server_weather import get_weather_data, get_timezone_from_ip
 except ImportError as e:
     print(f"Error: Could not import server modules: {e}")
-    print(f"Make sure server/ directory exists and contains server_dashboard_renderer.py and server_weather.py")
+    print(f"Make sure server/ directory exists and contains server_weather.py")
     raise
 
 # Define utilities locally to avoid GPIO conflicts from task_manager imports
@@ -41,7 +40,6 @@ BASE_DIR = Path("/home/snailpo/epaper_dashboard")
 TASKS_JSON = BASE_DIR / "tasks.json"
 DONE_JSON = BASE_DIR / "done.json"
 CONFIG_JSON = BASE_DIR / "config.json"
-WOW_CHARACTERS_JSON = BASE_DIR / "wow_characters.json"
 WEATHER_CACHE = BASE_DIR / "weather_cache.json"
 OUT_PNG = BASE_DIR / "out_dashboard.png"
 BACKGROUND_IMAGES_DIR = BASE_DIR / "background_images"
@@ -83,8 +81,7 @@ def get_tasks_hash() -> str:
     """Calculate hash of tasks data for change detection"""
     tasks_data = safe_load_json(TASKS_JSON, {})
     done_data = safe_load_json(DONE_JSON, {})
-    wow_data = safe_load_json(WOW_CHARACTERS_JSON, {})
-    combined = json.dumps({**tasks_data, **done_data, "wow": wow_data}, sort_keys=True)
+    combined = json.dumps({**tasks_data, **done_data}, sort_keys=True)
     return hashlib.md5(combined.encode()).hexdigest()
 
 
@@ -97,8 +94,89 @@ def get_dashboard_hash() -> str:
     return hashlib.md5(combined.encode()).hexdigest()
 
 
+def cleanup_completed_tasks_at_midnight():
+    """Remove completed tasks that were done yesterday or earlier at midnight"""
+    done_data = safe_load_json(DONE_JSON, {"done_ids": [], "done_timestamps": {}, "last_cleanup_date": None})
+    done_ids = set(done_data.get("done_ids", []))
+    done_timestamps = done_data.get("done_timestamps", {})
+    last_cleanup_date = done_data.get("last_cleanup_date")
+    
+    # Get today's date
+    today = datetime.datetime.now().date()
+    
+    # Check if we've already cleaned up today
+    if last_cleanup_date:
+        try:
+            last_cleanup = datetime.datetime.fromisoformat(last_cleanup_date).date()
+            if last_cleanup == today:
+                # Already cleaned up today, no need to do it again
+                return
+        except:
+            pass
+    
+    # Find tasks that were completed yesterday or earlier
+    tasks_to_remove = []
+    for task_id in list(done_ids):
+        if task_id in done_timestamps:
+            try:
+                completed_time = datetime.datetime.fromisoformat(done_timestamps[task_id])
+                completed_date = completed_time.date()
+                
+                # If task was completed before today, mark for removal
+                if completed_date < today:
+                    tasks_to_remove.append(task_id)
+            except:
+                # If timestamp is invalid, also remove it
+                tasks_to_remove.append(task_id)
+        else:
+            # No timestamp - assume it's old and remove it
+            tasks_to_remove.append(task_id)
+    
+    # Remove tasks from done_ids and timestamps
+    for task_id in tasks_to_remove:
+        done_ids.discard(task_id)
+        if task_id in done_timestamps:
+            del done_timestamps[task_id]
+    
+    # Remove tasks from tasks.json (priority and secondary lists)
+    if tasks_to_remove:
+        tasks_data = safe_load_json(TASKS_JSON, {
+            "title": "TODAY",
+            "priority": [],
+            "secondary": [],
+            "notes": "",
+            "qr_url": ""
+        })
+        
+        # Remove from priority list
+        tasks_data["priority"] = [
+            task for task in tasks_data.get("priority", [])
+            if task.get("id") not in tasks_to_remove
+        ]
+        
+        # Remove from secondary list
+        tasks_data["secondary"] = [
+            task for task in tasks_data.get("secondary", [])
+            if task.get("id") not in tasks_to_remove
+        ]
+        
+        safe_save_json(TASKS_JSON, tasks_data)
+    
+    # Update done_data with cleaned up lists
+    done_data["done_ids"] = list(done_ids)
+    done_data["done_timestamps"] = done_timestamps
+    done_data["last_cleanup_date"] = today.isoformat()
+    safe_save_json(DONE_JSON, done_data)
+    
+    if tasks_to_remove:
+        print(f"Cleaned up {len(tasks_to_remove)} completed task(s) from previous day(s)")
+
+
 def get_dashboard_data() -> Dict:
     """Get all data needed for dashboard rendering"""
+    # Clean up completed tasks from previous days at midnight
+    cleanup_completed_tasks_at_midnight()
+    
     tasks_data = safe_load_json(TASKS_JSON, {
         "title": "TODAY",
         "priority": [],
@@ -107,11 +185,6 @@ def get_dashboard_data() -> Dict:
         "qr_url": ""
     })
     done_data = safe_load_json(DONE_JSON, {"done_ids": []})
-    wow_data = safe_load_json(WOW_CHARACTERS_JSON, {})
-    
-    # Merge WoW characters into tasks data
-    if "wow_characters" in wow_data:
-        tasks_data["wow_characters"] = wow_data["wow_characters"]
     
     return tasks_data, set(done_data.get("done_ids", []))
 
@@ -131,17 +204,12 @@ def get_dashboard_mode(timezone: Optional[str] = None, force_mode: Optional[str]
     if force_mode in ["day", "home", "background"]:
         return force_mode
     
-    # Check config for manual mode setting
+    # Check config for manual mode setting (this is the single source of truth for manual modes)
     config = safe_load_json(CONFIG_JSON, {})
     dashboard_config = config.get("dashboard", {})
     manual_mode = dashboard_config.get("manual_mode")
     if manual_mode in ["day", "home", "background"]:
         return manual_mode
-    
-    # Check if background mode is enabled
-    background_enabled = dashboard_config.get("background_mode_enabled", False)
-    if background_enabled:
-        return "background"
     
     # Auto-detect based on time
     try:
@@ -474,15 +542,22 @@ def add_secondary_task():
 @app.route('/api/tasks/<task_id>/done', methods=['PUT'])
 def toggle_task_done(task_id: str):
     """Toggle done status of a task"""
-    done_data = safe_load_json(DONE_JSON, {"done_ids": []})
+    done_data = safe_load_json(DONE_JSON, {"done_ids": [], "done_timestamps": {}})
     done_ids = set(done_data.get("done_ids", []))
+    done_timestamps = done_data.get("done_timestamps", {})
     
     if task_id in done_ids:
+        # Unmark as done
         done_ids.remove(task_id)
+        if task_id in done_timestamps:
+            del done_timestamps[task_id]
     else:
+        # Mark as done - record timestamp
         done_ids.add(task_id)
+        done_timestamps[task_id] = datetime.datetime.now().isoformat()
     
     done_data["done_ids"] = list(done_ids)
+    done_data["done_timestamps"] = done_timestamps
     safe_save_json(DONE_JSON, done_data)
     
     # Regenerate dashboard cache immediately
@@ -518,11 +593,15 @@ def delete_task(task_id: str):
         if isinstance(t, dict) and t.get("id") != task_id
     ]
     
-    # Remove from done_ids
-    done_data = safe_load_json(DONE_JSON, {"done_ids": []})
+    # Remove from done_ids and timestamps
+    done_data = safe_load_json(DONE_JSON, {"done_ids": [], "done_timestamps": {}})
     done_ids = set(done_data.get("done_ids", []))
     done_ids.discard(task_id)
+    done_timestamps = done_data.get("done_timestamps", {})
+    if task_id in done_timestamps:
+        del done_timestamps[task_id]
     done_data["done_ids"] = list(done_ids)
+    done_data["done_timestamps"] = done_timestamps
     safe_save_json(DONE_JSON, done_data)
     
     safe_save_json(TASKS_JSON, tasks_data)
@@ -680,8 +759,6 @@ def serve_out_dashboard():
         download_name='out_dashboard.png'
     )
 
-
-# ========== WOW CHARACTERS ENDPOINT ==========
 
 @app.route('/api/dashboard/mode', methods=['GET'])
 def get_dashboard_mode_api():
@@ -968,30 +1045,6 @@ def get_weather_forecast():
         print(f"Error getting weather forecast: {e}")
         import traceback
         traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route('/api/wow/characters', methods=['POST'])
-def update_wow_characters():
-    """Receive WoW character data from addon/client"""
-    try:
-        data = request.get_json()
-        wow_characters = data.get("wow_characters", [])
-        
-        if not isinstance(wow_characters, list):
-            return jsonify({"error": "wow_characters must be a list"}), 400
-        
-        # Save to wow_characters.json
-        wow_data = {"wow_characters": wow_characters}
-        safe_save_json(WOW_CHARACTERS_JSON, wow_data)
-        
-        return jsonify({
-            "success": True,
-            "characters_count": len(wow_characters),
-            "characters": wow_characters
-        }), 200
-    except Exception as e:
-        print(f"Error updating WoW characters: {e}")
         return jsonify({"error": str(e)}), 500
 
 
@@ -2066,7 +2119,7 @@ def index():
                         statusEl.textContent = '(Background Mode - Shows images with time)';
                     } else {
                         document.getElementById('modeHome').classList.add('active');
-                        statusEl.textContent = '(Home Mode - Shows tasks, WoW Classic)';
+                        statusEl.textContent = '(Home Mode - Shows tasks)';
                     }
                 } else {
                     // Auto mode
@@ -2172,7 +2225,7 @@ def index():
                         statusEl.textContent = '(Background Mode - Shows images with time)';
                     } else {
                         document.getElementById('modeHome').classList.add('active');
-                        statusEl.textContent = '(Home Mode - Shows tasks, WoW Classic)';
+                        statusEl.textContent = '(Home Mode - Shows tasks)';
                     }
                 } else {
                     // Auto mode

@@ -9,6 +9,9 @@ import datetime
 import time
 import urllib.request
 import urllib.error
+import subprocess
+import os
+import shutil
 from pathlib import Path
 from typing import Dict, List, Set, Tuple, Optional
 from dataclasses import dataclass
@@ -585,23 +588,35 @@ def get_temperature_color(temp: int) -> Tuple[int, int, int]:
     else:
         return BLUE  # Cold - blue
 
-def get_sunset_time(weather_data: Optional[Dict]) -> Optional[datetime.datetime]:
+def get_sunset_time(weather_data: Optional[Dict], timezone: Optional[str] = None) -> Optional[datetime.datetime]:
     """Get sunset time from weather data"""
     if not weather_data:
         return None
     sys_data = weather_data.get("sys", {})
     sunset_timestamp = sys_data.get("sunset")
     if sunset_timestamp:
+        if timezone and ZoneInfo:
+            try:
+                tz = ZoneInfo(timezone)
+                return datetime.datetime.fromtimestamp(sunset_timestamp, tz=tz)
+            except Exception:
+                pass
         return datetime.datetime.fromtimestamp(sunset_timestamp)
     return None
 
-def get_sunrise_time(weather_data: Optional[Dict]) -> Optional[datetime.datetime]:
+def get_sunrise_time(weather_data: Optional[Dict], timezone: Optional[str] = None) -> Optional[datetime.datetime]:
     """Get sunrise time from weather data"""
     if not weather_data:
         return None
     sys_data = weather_data.get("sys", {})
     sunrise_timestamp = sys_data.get("sunrise")
     if sunrise_timestamp:
+        if timezone and ZoneInfo:
+            try:
+                tz = ZoneInfo(timezone)
+                return datetime.datetime.fromtimestamp(sunrise_timestamp, tz=tz)
+            except Exception:
+                pass
         return datetime.datetime.fromtimestamp(sunrise_timestamp)
     return None
 
@@ -638,12 +653,31 @@ def get_day_progress_and_time_left(weather_data: Optional[Dict], timezone: Optio
     
     if is_weekend:
         # Weekend/holiday: sunrise to sunset
-        sunrise = get_sunrise_time(weather_data)
-        sunset = get_sunset_time(weather_data)
+        sunrise = get_sunrise_time(weather_data, timezone=timezone)
+        sunset = get_sunset_time(weather_data, timezone=timezone)
         
         if sunrise and sunset:
-            today_start = sunrise
-            today_end = sunset
+            # Ensure sunrise/sunset have same timezone awareness as now
+            if now.tzinfo is not None:
+                # If now is timezone-aware, ensure sunrise/sunset are too
+                if sunrise.tzinfo is None:
+                    if timezone and ZoneInfo:
+                        try:
+                            tz = ZoneInfo(timezone)
+                            sunrise = sunrise.replace(tzinfo=tz)
+                            sunset = sunset.replace(tzinfo=tz)
+                        except Exception:
+                            # Fallback: make now timezone-naive for comparison
+                            now = now.replace(tzinfo=None)
+                today_start = sunrise
+                today_end = sunset
+            else:
+                # If now is timezone-naive, ensure sunrise/sunset are too
+                if sunrise.tzinfo is not None:
+                    sunrise = sunrise.replace(tzinfo=None)
+                    sunset = sunset.replace(tzinfo=None)
+                today_start = sunrise
+                today_end = sunset
         else:
             # Fallback: use 6am to 8pm if no weather data
             today_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
@@ -1368,103 +1402,6 @@ class DashboardRenderer:
             
             y += max(line_height, len(text_lines) * 18 + 4)
     
-    def draw_wow_characters(self, draw: ImageDraw.Draw, img: Image.Image, characters: List, 
-                           x: int, y: int, max_x: int, max_y: int):
-        """Draw World of Warcraft characters section with visual styling"""
-        lane_height = 50  # Increased to accommodate XP bar
-        spacing = 8
-        
-        for char in characters[:3]:
-            if isinstance(char, dict):
-                name = str(char.get("name", "")).strip()
-                level = str(char.get("level", "---")).strip()
-                class_name = str(char.get("class", "")).strip()
-                current_xp = char.get("current_xp", 0)
-                max_xp = char.get("max_xp", 1)
-            else:
-                name = str(char).strip()
-                level = "---"
-                class_name = ""
-                current_xp = 0
-                max_xp = 1
-            
-            if not name:
-                continue
-            
-            # Check if we have space
-            if y + lane_height > max_y - 10:
-                break
-            
-            # Character card background with rounded rectangle
-            self.helper.rounded_rect(draw, (x, y, max_x, y + lane_height), 
-                                    radius=12, outline=BLACK, width=2, fill=WHITE)
-            
-            # Character name and class (left-aligned, bold and prominent)
-            name_x = x + 14
-            name_y = y + 10
-            # Leave space for level badge (calculate based on max possible width)
-            max_name_width = max_x - 14 - name_x - 90  # Reserve ~90px for level badge
-            
-            # Format: "Name - Class" or just "Name" if no class
-            if class_name:
-                display_text = f"{name} - {class_name}"
-            else:
-                display_text = name
-            
-            name_text = self.helper.clip_text(draw, display_text, 
-                                             self.fonts.get("body"), max_name_width)
-            draw.text((name_x, name_y), name_text, 
-                     font=self.fonts.get("body"), fill=BLACK)
-            
-            # XP Progress Bar (below name, above level badge)
-            if level != "---" and max_xp > 0:
-                xp_bar_x = name_x
-                xp_bar_y = name_y + 24  # Moved down a bit for better spacing from text
-                xp_bar_width = max_x - 14 - xp_bar_x - 90  # Leave space for level badge
-                xp_bar_height = 8  # Slightly thicker bar
-                
-                # Calculate XP percentage
-                xp_percentage = min(1.0, max(0.0, float(current_xp) / float(max_xp)))
-                xp_fill_width = int(xp_bar_width * xp_percentage)
-                
-                # Draw XP bar background (light gray/white)
-                draw.rounded_rectangle(
-                    (xp_bar_x, xp_bar_y, xp_bar_x + xp_bar_width, xp_bar_y + xp_bar_height),
-                    radius=2, outline=BLACK, width=1, fill=WHITE
-                )
-                
-                # Draw XP bar fill (WoW Classic purple/pink - dithered RED+BLUE)
-                if xp_fill_width > 2:
-                    # Use dithered red+blue to create purple/pink color
-                    fill_x = xp_bar_x + 1
-                    fill_y = xp_bar_y + 1
-                    fill_w = xp_fill_width - 2
-                    fill_h = xp_bar_height - 2
-                    self.helper.draw_dithered_progress_bar(
-                        draw, img, fill_x, fill_y, fill_w, fill_h, fill_w,
-                        RED, BLUE  # Purple/pink dithering
-                    )
-            
-            # Level badge/chip (right-aligned, colored)
-            level_text = f"Lv {level}"
-            # Use RED for level badge, or BLACK if level is placeholder
-            level_color = RED if level != "---" else BLACK
-            level_badge_y = y + 10
-            
-            # Calculate chip width first to position it right-aligned
-            pad_x = 10
-            text_w = self.helper.text_width(draw, level_text, self.fonts.get("chip"))
-            level_chip_w = int(text_w) + pad_x * 2
-            level_badge_x = max_x - 14 - level_chip_w
-            
-            # Draw the chip
-            self.helper.chip(draw, level_badge_x, level_badge_y, level_text, 
-                           level_color, self.fonts.get("chip"))
-            
-            y += lane_height + spacing
-        
-        return y
-    
     def draw_forecast(self, draw: ImageDraw.Draw, img: Image.Image, weather_data: Optional[Dict],
                      x: int, y: int, max_x: int, max_y: int):
         """Draw 7-day weather forecast"""
@@ -1814,6 +1751,187 @@ class DashboardRenderer:
             draw.text((x, y), line, font=self.fonts.get("small"), fill=BLUE)
             y += line_height
     
+    def get_system_stats(self) -> Dict:
+        """Get Raspberry Pi system statistics"""
+        stats = {}
+        
+        # CPU usage - try reading from /proc/stat
+        try:
+            with open('/proc/stat', 'r') as f:
+                line = f.readline()
+                if line.startswith('cpu '):
+                    parts = line.split()
+                    total = sum(int(x) for x in parts[1:])
+                    idle = int(parts[4])
+                    if total > 0:
+                        stats['cpu'] = round((1 - idle / total) * 100, 1)
+        except:
+            stats['cpu'] = 0.0
+        
+        # Memory usage
+        try:
+            with open('/proc/meminfo', 'r') as f:
+                meminfo = f.read()
+                mem_total = int([line for line in meminfo.split('\n') if 'MemTotal' in line][0].split()[1])
+                mem_available = int([line for line in meminfo.split('\n') if 'MemAvailable' in line][0].split()[1])
+                mem_used = mem_total - mem_available
+                stats['memory_percent'] = round((mem_used / mem_total) * 100, 1)
+                stats['memory_used_gb'] = round(mem_used / 1024 / 1024, 1)
+                stats['memory_total_gb'] = round(mem_total / 1024 / 1024, 1)
+        except:
+            stats['memory_percent'] = 0.0
+            stats['memory_used_gb'] = 0.0
+            stats['memory_total_gb'] = 0.0
+        
+        # Disk usage
+        try:
+            statvfs = os.statvfs('/')
+            total_bytes = statvfs.f_frsize * statvfs.f_blocks
+            free_bytes = statvfs.f_frsize * statvfs.f_bavail
+            used_bytes = total_bytes - free_bytes
+            stats['disk_percent'] = round((used_bytes / total_bytes) * 100, 1)
+            stats['disk_used_gb'] = round(used_bytes / 1024 / 1024 / 1024, 1)
+            stats['disk_total_gb'] = round(total_bytes / 1024 / 1024 / 1024, 1)
+        except:
+            stats['disk_percent'] = 0.0
+            stats['disk_used_gb'] = 0.0
+            stats['disk_total_gb'] = 0.0
+        
+        # Uptime
+        try:
+            with open('/proc/uptime', 'r') as f:
+                uptime_seconds = float(f.read().split()[0])
+                days = int(uptime_seconds // 86400)
+                hours = int((uptime_seconds % 86400) // 3600)
+                minutes = int((uptime_seconds % 3600) // 60)
+                if days > 0:
+                    stats['uptime'] = f"{days}d {hours}h"
+                elif hours > 0:
+                    stats['uptime'] = f"{hours}h {minutes}m"
+                else:
+                    stats['uptime'] = f"{minutes}m"
+        except:
+            stats['uptime'] = "N/A"
+        
+        # Temperature (Raspberry Pi specific)
+        try:
+            with open('/sys/class/thermal/thermal_zone0/temp', 'r') as f:
+                temp_millidegrees = int(f.read().strip())
+                temp_celsius = temp_millidegrees / 1000.0
+                temp_fahrenheit = (temp_celsius * 9/5) + 32
+                stats['temp_c'] = round(temp_celsius, 1)
+                stats['temp_f'] = round(temp_fahrenheit, 1)
+        except:
+            stats['temp_c'] = 0.0
+            stats['temp_f'] = 0.0
+        
+        # Network - get IP address
+        try:
+            result = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=1)
+            if result.returncode == 0:
+                ip = result.stdout.strip().split()[0] if result.stdout.strip() else "N/A"
+                stats['ip'] = ip
+            else:
+                stats['ip'] = "N/A"
+        except:
+            stats['ip'] = "N/A"
+        
+        return stats
+    
+    def draw_system_stats(self, draw: ImageDraw.Draw, img: Image.Image, 
+                         x: int, y: int, max_x: int, max_y: int):
+        """Draw Raspberry Pi system monitoring stats"""
+        stats = self.get_system_stats()
+        
+        line_height = 28
+        spacing = 6
+        current_y = y
+        
+        # Helper to draw a stat line with label and value
+        def draw_stat_line(label: str, value: str, color=BLACK, show_bar=False, bar_percent=None):
+            nonlocal current_y
+            if current_y + line_height > max_y - 10:
+                return
+            
+            # Label (left-aligned)
+            draw.text((x, current_y), label, font=self.fonts.get("small"), fill=BLACK)
+            
+            # Value (right-aligned)
+            value_width = self.helper.text_width(draw, value, self.fonts.get("small"))
+            value_x = max_x - value_width
+            draw.text((value_x, current_y), value, font=self.fonts.get("small"), fill=color)
+            
+            # Optional progress bar
+            if show_bar and bar_percent is not None:
+                bar_y = current_y + 18
+                bar_width = max_x - x
+                bar_height = 4
+                bar_fill_width = int(bar_width * (bar_percent / 100))
+                
+                # Bar background
+                draw.rounded_rectangle(
+                    (x, bar_y, x + bar_width, bar_y + bar_height),
+                    radius=1, outline=BLACK, width=1, fill=WHITE
+                )
+                
+                # Bar fill with color based on percentage
+                if bar_percent < 50:
+                    bar_color = GREEN
+                elif bar_percent < 80:
+                    bar_color = BLUE
+                else:
+                    bar_color = RED
+                
+                if bar_fill_width > 2:
+                    draw.rounded_rectangle(
+                        (x + 1, bar_y + 1, x + bar_fill_width - 1, bar_y + bar_height - 1),
+                        radius=1, fill=bar_color
+                    )
+            
+            current_y += line_height + spacing
+        
+        # CPU Usage
+        cpu_val = stats.get('cpu', 0.0)
+        cpu_color = RED if cpu_val > 80 else (BLUE if cpu_val > 50 else BLACK)
+        draw_stat_line("CPU", f"{cpu_val:.1f}%", cpu_color, show_bar=True, bar_percent=cpu_val)
+        
+        # Memory Usage
+        mem_percent = stats.get('memory_percent', 0.0)
+        mem_used = stats.get('memory_used_gb', 0.0)
+        mem_total = stats.get('memory_total_gb', 0.0)
+        mem_color = RED if mem_percent > 80 else (BLUE if mem_percent > 50 else BLACK)
+        # Show used/available instead of used/total for clarity
+        mem_available = mem_total - mem_used
+        draw_stat_line("Memory", f"{mem_percent:.1f}% ({mem_used:.1f}/{mem_total:.1f}GB)", 
+                      mem_color, show_bar=True, bar_percent=mem_percent)
+        
+        # Disk Usage
+        disk_percent = stats.get('disk_percent', 0.0)
+        disk_used = stats.get('disk_used_gb', 0.0)
+        disk_total = stats.get('disk_total_gb', 0.0)
+        disk_color = RED if disk_percent > 80 else (BLUE if disk_percent > 50 else BLACK)
+        draw_stat_line("Disk", f"{disk_percent:.1f}% ({disk_used:.1f}/{disk_total:.1f}GB)", 
+                      disk_color, show_bar=True, bar_percent=disk_percent)
+        
+        current_y += spacing
+        
+        # Temperature
+        temp_c = stats.get('temp_c', 0.0)
+        temp_f = stats.get('temp_f', 0.0)
+        temp_color = RED if temp_c > 70 else (BLUE if temp_c > 50 else BLACK)
+        draw_stat_line("Temp", f"{temp_c:.1f}°C ({temp_f:.1f}°F)", temp_color)
+        
+        # Uptime
+        uptime = stats.get('uptime', 'N/A')
+        draw_stat_line("Uptime", uptime, BLACK)
+        
+        # IP Address
+        ip = stats.get('ip', 'N/A')
+        # Truncate long IPs if needed
+        if len(ip) > 20:
+            ip = ip[:17] + "..."
+        draw_stat_line("IP", ip, BLUE)
+    
     def render(self, data: Dict, done_ids: Set[str], timezone: Optional[str] = None, 
                dashboard_mode: str = "home") -> Image.Image:
         """Render complete dashboard
@@ -1822,7 +1940,7 @@ class DashboardRenderer:
             data: Dashboard data dictionary
             done_ids: Set of completed task IDs
             timezone: Optional timezone string
-            dashboard_mode: "home" (with WoW Classic), "day" (with 7-day forecast), or "background" (background images with time)
+            dashboard_mode: "home" (with system stats), "day" (with 7-day forecast), or "background" (background images with time)
         """
         # Background mode - show background images with time overlay
         if dashboard_mode == "background":
@@ -1844,7 +1962,7 @@ class DashboardRenderer:
         title = data.get("title", "TODAY")
         self.draw_header(draw, img, title, qr_img, logo_img, timezone=timezone)
         
-        # Layout: Priorities (left, full height), WoW Characters (top-right, medium), Notes (bottom-right, small)
+        # Layout: Priorities (left, full height), System Stats (right, full height)
         header_bottom = 115  # Updated to match increased header height (95px + 20px margin)
         margin = 12
         gap = 10
@@ -1869,12 +1987,8 @@ class DashboardRenderer:
             # Use full content height for forecast
             top_height = content_height
         else:
-            # WoW characters need more space
-            # Title area: 48px + (3 chars * 50px) + (2 spacings * 8px) + bottom padding: 10px = 224px
-            min_top_height = 230
-            # Use 60% of content height or minimum, whichever is larger
-            top_height = max(int(content_height * 0.60), min_top_height)
-            notes_y1 = top_y + top_height + gap
+            # System stats section in home mode - use full height
+            notes_y1 = top_y
             notes_y2 = self.height - margin
         
         # Left: PRIORITIES (full height, largest) - Red title
@@ -1884,31 +1998,19 @@ class DashboardRenderer:
         self.draw_priority_tasks(draw, priority_tasks, done_ids, 
                                  left_x1 + 14, top_y + 48, left_x2 - 14, self.height - margin - 10)
         
-        # Top-right: Either WoW Classic or 7-Day Forecast
+        # Top-right: Either 7-Day Forecast or System Stats
         if dashboard_mode == "day":
-            # 7-Day Forecast (full height, no notes)
+            # 7-Day Forecast (full height)
             self.draw_card(draw, img, right_x1, top_y, right_x2, self.height - margin, "7-DAY FORECAST",
                           title_color=BLUE)
             weather_data = get_weather_data()
             self.draw_forecast(draw, img, weather_data,
                               right_x1 + 14, top_y + 48, right_x2 - 14, self.height - margin - 10)
         else:
-            # WoW Classic (home mode) with notes below
-            self.draw_card(draw, img, right_x1, top_y, right_x2, top_y + top_height, "WoW Classic",
+            # SYSTEM STATS - Blue title (home mode)
+            self.draw_card(draw, img, right_x1, notes_y1, right_x2, notes_y2, "SYSTEM",
                           title_color=BLUE)
-            wow_characters = data.get("wow_characters", [
-                {"name": "Character 1", "level": "---", "class": "", "current_xp": 0, "max_xp": 1},
-                {"name": "Character 2", "level": "---", "class": "", "current_xp": 0, "max_xp": 1},
-                {"name": "Character 3", "level": "---", "class": "", "current_xp": 0, "max_xp": 1}
-            ])
-            self.draw_wow_characters(draw, img, wow_characters, 
-                                      right_x1 + 14, top_y + 48, right_x2 - 14, top_y + top_height - 10)
-            
-            # Bottom-right: NOTES - Blue title (only in home mode)
-            self.draw_card(draw, img, right_x1, notes_y1, right_x2, notes_y2, "NOTES",
-                          title_color=BLUE)
-            notes = data.get("notes", "")
-            self.draw_notes(draw, notes, right_x1 + 14, notes_y1 + 48, right_x2 - 14)
+            self.draw_system_stats(draw, img, right_x1 + 14, notes_y1 + 48, right_x2 - 14, notes_y2 - 10)
         
         return img
 
